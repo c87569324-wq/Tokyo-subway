@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>東京地鐵冒險 - iOS 最終版</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root { --ios-blue: #007AFF; --ios-red: #FF3B30; --ios-bg: #F2F2F7; --star-gold: #FFCC00; }
+        body { font-family: -apple-system, sans-serif; background: var(--ios-bg); margin: 0; padding: 10px; color: #000; }
+        
+        #capture-target { width: 100%; border-radius: 20px; }
+        h1 { font-size: 1.4rem; font-weight: 700; text-align: center; margin: 15px 0; }
+
+        #map { width: 100%; height: 320px; border-radius: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); margin-bottom: 12px; }
+        
+        .panel { background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(15px); padding: 15px; border-radius: 20px; margin-bottom: 12px; }
+        .result-display { text-align: center; border-bottom: 1px solid #E5E5EA; padding-bottom: 15px; }
+        .station-title { font-size: 1.8rem; font-weight: 800; margin: 5px 0; }
+        
+        .btn-group { display: flex; flex-direction: column; gap: 10px; margin-top: 15px; }
+        button { border: none; padding: 14px; border-radius: 12px; font-size: 1rem; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+        .btn-draw { background: var(--ios-blue); color: white; }
+        .btn-clear { background: var(--ios-red); color: white; font-size: 0.85rem; padding: 8px; width: fit-content; align-self: center; margin-top: 10px; }
+        .btn-export { background: #E5E5EA; color: #000; }
+
+        .history-panel { background: white; padding: 15px; border-radius: 20px; }
+        .history-item { padding: 10px 0; border-bottom: 0.5px solid #D1D1D6; display: flex; justify-content: space-between; align-items: center; }
+        
+        .nav-link { color: var(--ios-blue); text-decoration: none; font-weight: 600; font-size: 0.9rem; margin: 5px 0; display: inline-block; }
+        .star { cursor: pointer; color: #D1D1D6; font-size: 1.6rem; padding: 0 4px; }
+        .star.active { color: var(--star-gold); }
+    </style>
+</head>
+<body>
+
+<div id="capture-target">
+    <h1>📍 東京地鐵冒險紀錄</h1>
+    <div id="map"></div>
+    
+    <div class="panel">
+        <div class="result-display">
+            <div id="line-info" style="color: #8E8E93; font-size: 0.85rem;">下一站...</div>
+            <div id="station-info" class="station-title">準備好了嗎？</div>
+            <a id="ios-nav" class="nav-link" href="#" style="display:none;"> 在 Apple Maps 開啟導航</a>
+            <div id="rating-stars">
+                <span class="star" data-value="1">★</span><span class="star" data-value="2">★</span><span class="star" data-value="3">★</span><span class="star" data-value="4">★</span><span class="star" data-value="5">★</span>
+            </div>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn-draw" onclick="drawAndTrack()">🎲 抽取隨機目的地</button>
+            <button class="btn-export" onclick="exportToImage()">📸 匯出今日日誌圖</button>
+            <button class="btn-clear" onclick="clearAllData()">⚠️ 清除所有紀錄</button>
+        </div>
+    </div>
+
+    <div class="history-panel">
+        <h3 style="margin:0 0 10px 0; font-size: 1rem;">📜 冒險足跡</h3>
+        <div id="history-list"></div>
+    </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+<script>
+// 座標資料庫：建議您之後可依此格式補齊 285 站
+const coordsMap = { 
+    "澀谷": [35.6585, 139.7013], "銀座": [35.6712, 139.7666], "上野": [35.7138, 139.7773], 
+    "淺草": [35.7110, 139.7972], "新宿": [35.6895, 139.6917], "東京": [35.6812, 139.7671], 
+    "池袋": [35.7295, 139.7109], "秋葉原": [35.6983, 139.7731], "六本木": [35.6628, 139.7315],
+    "築地": [35.6655, 139.7707], "日本橋": [35.6824, 139.7736], "表參道": [35.6652, 139.7123]
+};
+
+const subwayData = {
+    "G 銀座線": ["G01 澀谷", "G02 表參道", "G08 新橋", "G09 銀座", "G11 日本橋", "G16 上野", "G19 淺草"],
+    "M 丸之內線": ["M09 新宿", "M17 霞關", "M19 東京", "M27 池袋"],
+    "H 日比谷線": ["H04 六本木", "H11 築地", "H15 秋葉原", "H17 上野"]
+    // ... 其他 10 條線路依此類推
+};
+
+let map, polyline, markers = [], pathCoords = [];
+let historyRecords = JSON.parse(localStorage.getItem('tokyoAdventureV8')) || [];
+
+function initMap() {
+    map = L.map('map', { zoomControl: false }).setView([35.6812, 139.7671], 12);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png').addTo(map);
+    polyline = L.polyline([], {color: '#007AFF', weight: 4, opacity: 0.7}).addTo(map);
+    
+    // 恢復舊紀錄
+    historyRecords.forEach(rec => {
+        if(coordsMap[rec.pureName]) {
+            pathCoords.push(coordsMap[rec.pureName]);
+            const m = L.circleMarker(coordsMap[rec.pureName], { radius: 5, color: '#007AFF', fillColor: '#fff', fillOpacity: 1 }).addTo(map);
+            markers.push(m);
+        }
+    });
+    polyline.setLatLngs(pathCoords);
+    updateHistoryUI();
+}
+
+function drawAndTrack() {
+    const lines = Object.keys(subwayData);
+    const line = lines[Math.floor(Math.random() * lines.length)];
+    const station = subwayData[line][Math.floor(Math.random() * subwayData[line].length)];
+    const pureName = station.split(' ')[1];
+
+    document.getElementById('line-info').innerText = line;
+    document.getElementById('station-info').innerText = station;
+    
+    document.getElementById('ios-nav').href = `maps://?q=${pureName}+Station+Tokyo`;
+    document.getElementById('ios-nav').style.display = 'inline-block';
+
+    if (coordsMap[pureName]) {
+        const pos = coordsMap[pureName];
+        pathCoords.push(pos);
+        const m = L.circleMarker(pos, { radius: 7, color: '#007AFF', fillColor: '#007AFF', fillOpacity: 0.3 }).addTo(map);
+        markers.push(m);
+        polyline.setLatLngs(pathCoords);
+        map.flyTo(pos, 14);
+
+        historyRecords.unshift({ line, station, pureName, rating: 0, time: new Date().toLocaleTimeString() });
+        localStorage.setItem('tokyoAdventureV8', JSON.stringify(historyRecords));
+        updateHistoryUI();
+        resetStars();
+    } else {
+        alert("此站暫無座標，請手動開啟地圖！");
+    }
+}
+
+function updateHistoryUI() {
+    const list = document.getElementById('history-list');
+    list.innerHTML = historyRecords.map(rec => `
+        <div class="history-item">
+            <div><b>${rec.station}</b><br><small style="color:#8E8E93">${rec.line}</small></div>
+            <div style="text-align:right;">
+                <span style="color:var(--star-gold)">${'★'.repeat(rec.rating)}</span>
+                <div style="font-size:0.7rem; color:#8E8E93">${rec.time}</div>
+            </div>
+        </div>
+    `).join('');
+}
+
+function clearAllData() {
+    if(confirm('確定要清除所有冒險軌跡與紀錄嗎？此動作無法復原。')) {
+        historyRecords = [];
+        pathCoords = [];
+        localStorage.removeItem('tokyoAdventureV8');
+        markers.forEach(m => map.removeLayer(m));
+        markers = [];
+        polyline.setLatLngs([]);
+        document.getElementById('station-info').innerText = '紀錄已清除';
+        document.getElementById('ios-nav').style.display = 'none';
+        updateHistoryUI();
+    }
+}
+
+function resetStars() { document.querySelectorAll('.star').forEach(s => s.classList.remove('active')); }
+
+document.querySelectorAll('.star').forEach(star => {
+    star.addEventListener('click', (e) => {
+        const val = e.target.dataset.value;
+        document.querySelectorAll('.star').forEach(s => s.classList.toggle('active', s.dataset.value <= val));
+        if(historyRecords.length > 0) {
+            historyRecords[0].rating = parseInt(val);
+            localStorage.setItem('tokyoAdventureV8', JSON.stringify(historyRecords));
+            updateHistoryUI();
+        }
+    });
+});
+
+function exportToImage() {
+    html2canvas(document.querySelector("#capture-target"), { useCORS: true, backgroundColor: "#F2F2F7", scale: 2 }).then(canvas => {
+        const link = document.createElement('a');
+        link.download = `東京冒險_${new Date().getTime()}.png`;
+        link.href = canvas.toDataURL();
+        link.click();
+    });
+}
+
+window.onload = initMap;
+</script>
+</body>
+</html>
